@@ -1,0 +1,16 @@
+[Unit]
+Description=OpenClaw Redis session mirror (disk sessions.json <-> Redis)
+Documentation=file://%h/.openclaw/workspace-larkbot1/ops/scheme-b/redis-session/SUMMARY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/openclaw/redis-session-sync.env
+ExecStartPre=/usr/bin/env node %h/.openclaw/workspace-larkbot1/ops/scheme-b/redis-session/redis-session-sync.mjs pull-all --verbose
+ExecStart=/usr/bin/env node %h/.openclaw/workspace-larkbot1/ops/scheme-b/redis-session/redis-session-sync.mjs watch --restore-missing --verbose
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

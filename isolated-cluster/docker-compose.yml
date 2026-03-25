@@ -1,0 +1,102 @@
+services:
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]
+    volumes:
+      - ./runtime/redis:/data
+    ports:
+      - "127.0.0.1:${REDIS_PORT}:6379"
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    command: ["mysqld", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    volumes:
+      - ./runtime/mysql:/var/lib/mysql
+    ports:
+      - "127.0.0.1:${MYSQL_PORT}:3306"
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  mysql-memory:
+    build:
+      context: ../mysql-memory
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8091
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MEM9_ENABLE_AUTO_SCHEMA: "1"
+      MEM9_SEARCH_CANDIDATE_LIMIT: "500"
+      MEM9_REQUIRE_API_KEY: "1"
+    ports:
+      - "127.0.0.1:${MEM9_PORT}:8091"
+
+  openclaw-gateway:
+    image: ${OPENCLAW_IMAGE}
+    restart: unless-stopped
+    environment:
+      HOME: /home/node
+      NODE_ENV: production
+      TERM: xterm-256color
+      OPENCLAW_GATEWAY_BIND: loopback
+      OPENCLAW_GATEWAY_PORT: 18789
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN}
+      GOG_KEYRING_PASSWORD: ${GOG_KEYRING_PASSWORD}
+      XDG_CONFIG_HOME: /home/node/.openclaw
+      PATH: /home/linuxbrew/.linuxbrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    volumes:
+      - ./runtime/openclaw-home:/home/node/.openclaw
+      - ./runtime/openclaw-workspace:/home/node/.openclaw/workspace
+      - ./config/openclaw.lab.json:/home/node/.openclaw/openclaw.json:ro
+    ports:
+      - "127.0.0.1:${OPENCLAW_PORT}:18789"
+    command:
+      [
+        "node",
+        "dist/index.js",
+        "gateway",
+        "--bind",
+        "loopback",
+        "--port",
+        "18789"
+      ]
+
+  redis-session-sync:
+    image: node:22-bookworm-slim
+    restart: unless-stopped
+    depends_on:
+      - redis
+      - openclaw-gateway
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      OPENCLAW_AGENTS_ROOT: /state/agents
+      OPENCLAW_REDIS_PREFIX: openclaw:session-store
+      OPENCLAW_REDIS_HOST_SCOPE: isolated-lab
+      OPENCLAW_REDIS_TTL_SECONDS: ${SESSION_TTL_SECONDS}
+    volumes:
+      - ../redis-session:/app:ro
+      - ./runtime/openclaw-home:/state
+    working_dir: /app
+    command:
+      [
+        "sh",
+        "-lc",
+        "node /app/redis-session-sync.mjs pull-all --verbose && exec node /app/redis-session-sync.mjs watch --restore-missing --verbose"
+      ]

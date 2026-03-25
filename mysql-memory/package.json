@@ -1,0 +1,17 @@
+{
+  "name": "scheme-b-mysql-memory-shim",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Plain-MySQL compatibility shim for mem9/OpenClaw scheme B",
+  "scripts": {
+    "start": "node --env-file=.env src/server.mjs",
+    "start:noenv": "node src/server.mjs",
+    "provision": "node --env-file=.env scripts/provision-tenant.mjs",
+    "smoke": "bash scripts/smoke.sh",
+    "check": "node --check src/server.mjs && node --check scripts/provision-tenant.mjs"
+  },
+  "dependencies": {
+    "mysql2": "^3.15.2"
+  }
+}
