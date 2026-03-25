@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenClaw Scheme B Lab Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=OPENCLAW_HOME=%h/.openclaw-scheme-b-lab
+Environment=OPENCLAW_STATE_DIR=%h/.openclaw-scheme-b-lab
+Environment=OPENCLAW_CONFIG_PATH=%h/.openclaw-scheme-b-lab/openclaw.lab.json
+ExecStart=/usr/bin/env node /usr/local/lib/node_modules/openclaw/dist/index.js gateway --bind loopback --port 28789
+Restart=always
+RestartSec=2
+WorkingDirectory=%h/.openclaw-scheme-b-lab
+
+[Install]
+WantedBy=default.target

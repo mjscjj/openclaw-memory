@@ -2,7 +2,7 @@
 
 ## Objective
 
-Build a **fully isolated OpenClaw lab cluster** to validate two things without risking the current live assistant instance:
+Build a **single-host dual-gateway lab** to validate two things without risking the current live assistant instance:
 
 1. **short-term session storage via Redis** (using a mirror/restore sidecar, because native Redis session backend is absent in OpenClaw 2026.3.13)
 2. **long-term memory via MySQL** (using a mem9-compatible Scheme-B shim)
@@ -258,3 +258,14 @@ Rollback is intentionally simple because the lab is isolated:
 ## Immediate next step
 
 Use `ops/scheme-b/isolated-cluster/README.md` as the bring-up checklist for the isolated lab.
+roject
+2. leave the live gateway as-is
+3. remove lab runtime volumes/directories if desired
+4. do not alter live `openclaw.json`
+
+---
+
+## Immediate next step
+
+Use `ops/scheme-b/isolated-cluster/README.md` as the bring-up checklist for the isolated lab.
+or the isolated lab.
