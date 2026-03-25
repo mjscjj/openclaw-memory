@@ -12,8 +12,11 @@ So Scheme B uses a **sidecar mirror/restore pattern** instead:
 
 This gives Redis-backed **short-term session persistence/recovery** without patching OpenClaw internals.
 
+For the quickest operational path, use `RUNBOOK.md`.
+
 ## Files
 
+- `RUNBOOK.md` — fastest-path delivery guide for lab bring-up and sidecar lifecycle
 - `redis-session-options.md` — evidence and option analysis
 - `redis-session-sync.mjs` — mirror / restore / verify / watch utility
 - `env/redis-session-sync.env.example` — environment template
@@ -80,3 +83,4 @@ openclaw:session-store
 ## Safety rule
 
 Do not replace the live host's session path or patch OpenClaw itself until the isolated lab cluster has passed restore/verify/smoke checks.
+ed restore/verify/smoke checks.

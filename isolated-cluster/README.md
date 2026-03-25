@@ -91,6 +91,7 @@ Only add live Feishu / Telegram / Discord credentials after:
 
 On this OpenClaw build, Redis is **not** the native session store.
 The `redis-session-sync` service only mirrors/restores `sessions.json`.
+For the exact sidecar bring-up and recovery steps, see `../redis-session/RUNBOOK.md`.
 
 ### Memory behavior
 

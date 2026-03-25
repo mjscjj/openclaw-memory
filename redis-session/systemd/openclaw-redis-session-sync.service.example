@@ -1,6 +1,6 @@
 [Unit]
 Description=OpenClaw Redis session mirror (disk sessions.json <-> Redis)
-Documentation=file://%h/.openclaw/workspace-larkbot1/ops/scheme-b/redis-session/SUMMARY.md
+Documentation=file://%h/.openclaw/workspace-larkbot1/ops/scheme-b/redis-session/RUNBOOK.md
 After=network-online.target
 Wants=network-online.target
 
