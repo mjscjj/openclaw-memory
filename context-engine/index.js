@@ -474,6 +474,22 @@ export class RedisContextStateEngine {
     const state = await this.readState(sessionId, sessionKey);
     const hasRedisContext = state.hotMessages.length > 0 || Boolean(state.warmState);
 
+    if (state.meta?.sessionId && state.meta.sessionId !== sessionId) {
+      await this.client.del([state.keys.hot, state.keys.warm, state.keys.meta]);
+      await this.writeMeta(sessionId, sessionKey, {
+        bootstrapStatus: 'session-id-changed-reset',
+        bootstrapSource: 'none',
+        redisAuthoritative: true,
+        sessionShellMode: true,
+        sessionsJsonRole: 'discovery-shell',
+        previousSessionId: state.meta.sessionId,
+        lastResetAt: new Date().toISOString(),
+        lastResetReason: 'session-id-changed',
+        compactionCount: 0,
+      });
+      return { bootstrapped: false, reason: 'session-id-changed-reset' };
+    }
+
     if (hasRedisContext) {
       await this.writeMeta(sessionId, sessionKey, {
         bootstrapStatus: 'redis-state-exists',
