@@ -2,6 +2,8 @@
 
 Lab-only prototype for **using the Context Engine slot as the short-term context source**.
 
+See also: [`RUNBOOK.md`](./RUNBOOK.md)
+
 ## Goal
 
 Move online short-term context away from the growing session transcript and into Redis-managed:
@@ -89,9 +91,10 @@ Validated in the Scheme B lab only:
 
 - `npm install && node ./scripts/smoke.mjs`
 - Redis keys written under `oc:scheme-b-lab:test:*`
-- smoke now verifies six phases:
+- smoke now verifies seven phases:
   - bootstrap from transcript into Redis hot/warm/meta
   - warm state contains structured working-state fields (`goal`, `openLoops`, `recentToolConclusions`, `artifactRefs`, `lastUserIntent`)
+  - **cold-start / restart**: a fresh engine instance can continue from Redis hot/warm after a simulated gateway restart
   - deleting the transcript file does not break assemble while Redis state is still present
   - shell-session mode (`bootstrapFromTranscript=false`) -> meta is still created and assemble uses only the small live tail, not a wider session window
   - light compaction trims Redis hot state down to `assembleTail` and keeps the structured warm state alive
