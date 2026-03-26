@@ -7,14 +7,15 @@ Lab-only prototype for **using the Context Engine slot as the short-term context
 Move online short-term context away from the growing session transcript and into Redis-managed:
 
 - `hot` state: recent message window
-- `warm` state: compact structured summary
+- `warm` state: compact structured summary + working-state fields
 - `session meta`: thin-session metadata mirror
 
-Version `0.0.3` makes the prototype more **shell-session + Redis-context**:
+Version `0.0.4` makes the prototype more **shell-session + Redis-context**:
 
 - if Redis short-term state already exists, bootstrap will not replay the transcript
 - if session meta says Redis is authoritative, missing hot state will not automatically resurrect old transcript history
 - session meta now explicitly marks `sessionShellMode=true` and `sessionsJsonRole=discovery-shell`
+- warm state is now a structured object (`goal`, `summary`, `openLoops`, `recentToolConclusions`, `artifactRefs`, `lastUserIntent`, ...)
 - assemble now prefers `redis-hot` / `redis-warm + live tail` before any transcript fallback
 - transcript fallback defaults to `tail-only`, not a wider session window
 
@@ -38,6 +39,7 @@ Recommended TTL split:
 - bootstrap from transcript on first use only when Redis has no authoritative state
 - write hot/warm state after each turn
 - assemble from Redis hot state + live tail
+- warm state carries both a renderable `summary` and structured fields (`goal`, `openLoops`, `recentToolConclusions`, `artifactRefs`, `lastUserIntent`)
 - warm summary injected via `systemPromptAddition`
 - thin session metadata mirrored to Redis
 - session meta can outlive hot/warm TTL so the engine remembers Redis has taken over short-term context
@@ -86,6 +88,7 @@ Validated in the Scheme B lab only:
 - Redis keys written under `oc:scheme-b-lab:test:*`
 - smoke now verifies three phases:
   - bootstrap from transcript into Redis hot/warm/meta
+  - warm state contains structured working-state fields (`goal`, `openLoops`, `recentToolConclusions`, `artifactRefs`, `lastUserIntent`)
   - hot/warm removed while meta survives -> assemble uses only the live tail instead of replaying old transcript
   - shell-session mode (`bootstrapFromTranscript=false`) -> meta is still created and assemble uses only the small live tail, not a wider session window
 - lab gateway loads the plugin cleanly with:

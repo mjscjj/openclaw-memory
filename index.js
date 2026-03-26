@@ -89,21 +89,125 @@ function selectTranscriptFallbackMessages(messages, config) {
   return uniqueBySignature(trimMessages(messages, config.assembleTail));
 }
 
-function buildWarmSummary(messages, warmChars) {
-  const textMessages = messages
-    .filter((msg) => ['user', 'assistant', 'system'].includes(msg?.role))
-    .map((msg) => ({ role: msg.role, text: normalizeText(msg.content).trim() }))
-    .filter((entry) => entry.text);
+function collapseWhitespace(text) {
+  return text.replace(/\s+/g, ' ').trim();
+}
 
-  const lastUser = [...textMessages].reverse().find((msg) => msg.role === 'user')?.text ?? '';
-  const lastAssistant = [...textMessages].reverse().find((msg) => msg.role === 'assistant')?.text ?? '';
-  const recent = textMessages.slice(-6).map((msg) => `${msg.role}: ${msg.text}`);
+function clipText(text, maxChars = 160) {
+  const collapsed = collapseWhitespace(text);
+  if (collapsed.length <= maxChars) return collapsed;
+  return collapsed.slice(0, Math.max(0, maxChars - 1)).trimEnd() + '…';
+}
+
+function splitTextFragments(text) {
+  return text
+    .split(/\n+/)
+    .flatMap((line) => line.split(/(?<=[。！？.!?])\s+/))
+    .map(collapseWhitespace)
+    .filter(Boolean);
+}
+
+function pushUnique(list, value, limit = Infinity) {
+  if (!value || list.includes(value) || list.length >= limit) return;
+  list.push(value);
+}
+
+function extractTextEntries(messages) {
+  return messages
+    .map((msg) => ({
+      role: msg?.role ?? 'unknown',
+      text: normalizeText(msg?.content).trim(),
+      id: typeof msg?.id === 'string' ? msg.id : undefined,
+      toolName: msg?.tool_name ?? msg?.toolName ?? undefined,
+    }))
+    .filter((entry) => entry.text);
+}
+
+function extractArtifactRefs(messages, limit = 5) {
+  const refs = [];
+  const patterns = [
+    /https?:\/\/[^\s)]+/g,
+    /(?:\/root\/|~\/|\.\.\/|\.\/)[^\s'"`]+/g,
+    /[A-Za-z0-9._/-]+\.(?:md|json|jsonl|png|jpg|jpeg|pdf|docx|txt)\b/g,
+  ];
+
+  for (const msg of messages.slice(-12)) {
+    const text = normalizeText(msg?.content);
+    if (!text) continue;
+    for (const pattern of patterns) {
+      for (const match of text.match(pattern) ?? []) {
+        pushUnique(refs, match, limit);
+      }
+    }
+  }
+
+  return refs;
+}
+
+function extractOpenLoops(textEntries, fallbackGoal, limit = 4) {
+  const loops = [];
+  const actionablePattern = /(TODO|待办|后续|下一步|还要|需要|继续|开始|补|改|修|验证|接入|整理|归档|删除|迁移|处理|推进|做)/i;
+  const donePattern = /(完成|已完成|成功|已改|已同步|已经|matched|bootstrapped|connected|loaded)/i;
+
+  for (let i = textEntries.length - 1; i >= 0; i -= 1) {
+    const entry = textEntries[i];
+    for (const fragment of splitTextFragments(entry.text)) {
+      const snippet = clipText(fragment, 120);
+      if (actionablePattern.test(snippet) && !donePattern.test(snippet)) {
+        pushUnique(loops, snippet, limit);
+      }
+    }
+  }
+
+  if (loops.length === 0 && fallbackGoal) {
+    pushUnique(loops, `继续推进：${clipText(fallbackGoal, 100)}`, limit);
+  }
+
+  return loops;
+}
+
+function extractRecentToolConclusions(textEntries, limit = 4) {
+  const conclusions = [];
+  const conclusionPattern = /(已|已经|成功|完成|当前|结果|验证|确认|切到|挂到|改成|接到|证明|跑通|bootstrap|assemble|context engine|redis)/i;
+
+  for (const entry of textEntries.slice(-8)) {
+    const toolish = ['tool', 'system'].includes(entry.role) || Boolean(entry.toolName);
+    if (entry.role === 'user' && !toolish) continue;
+    for (const fragment of splitTextFragments(entry.text)) {
+      const snippet = clipText(fragment, 120);
+      if (toolish || conclusionPattern.test(snippet)) {
+        pushUnique(conclusions, snippet, limit);
+      }
+    }
+  }
+
+  return conclusions;
+}
+
+function buildWarmState(messages, warmChars) {
+  const textEntries = extractTextEntries(messages);
+  const lastUserEntry = [...textEntries].reverse().find((msg) => msg.role === 'user');
+  const lastAssistantEntry = [...textEntries].reverse().find((msg) => msg.role === 'assistant');
+  const lastUserIntent = lastUserEntry ? clipText(lastUserEntry.text, 160) : '';
+  const lastAssistantState = lastAssistantEntry ? clipText(lastAssistantEntry.text, 160) : '';
+  const goal = lastUserIntent || lastAssistantState || 'Keep the current conversation moving with Redis-backed short-term context.';
+  const openLoops = extractOpenLoops(textEntries.slice(-8), goal, 4);
+  const recentToolConclusions = extractRecentToolConclusions(textEntries.slice(-8), 4);
+  const artifactRefs = extractArtifactRefs(messages, 5);
+  const recentTurns = textEntries.slice(-5).map((entry) => ({
+    role: entry.role,
+    text: clipText(entry.text, 140),
+  }));
 
   let summary = [
     'Short-term Redis context snapshot:',
-    lastUser ? `- Latest user intent: ${lastUser}` : null,
-    lastAssistant ? `- Latest assistant state: ${lastAssistant}` : null,
-    recent.length > 0 ? '- Recent turns:\n' + recent.map((line) => `  ${line}`).join('\n') : null,
+    goal ? `- Goal: ${goal}` : null,
+    lastUserIntent ? `- Latest user intent: ${lastUserIntent}` : null,
+    lastAssistantState ? `- Latest assistant state: ${lastAssistantState}` : null,
+    openLoops.length > 0 ? '- Open loops:\n' + openLoops.map((item) => `  - ${item}`).join('\n') : null,
+    recentToolConclusions.length > 0 ? '- Recent tool / system conclusions:\n' + recentToolConclusions.map((item) => `  - ${item}`).join('\n') : null,
+    artifactRefs.length > 0 ? '- Artifact refs:\n' + artifactRefs.map((item) => `  - ${item}`).join('\n') : null,
+    recentTurns.length > 0 ? '- Recent turns:\n' + recentTurns.map((turn) => `  ${turn.role}: ${turn.text}`).join('\n') : null,
   ]
     .filter(Boolean)
     .join('\n');
@@ -111,10 +215,16 @@ function buildWarmSummary(messages, warmChars) {
   if (summary.length > warmChars) {
     summary = summary.slice(0, Math.max(0, warmChars - 1)).trimEnd() + '…';
   }
+
   return {
+    goal,
     summary,
-    lastUser,
-    lastAssistant,
+    openLoops,
+    recentToolConclusions,
+    artifactRefs,
+    lastUserIntent,
+    lastAssistantState,
+    recentTurns,
     updatedAt: new Date().toISOString(),
     recentRoles: messages.slice(-8).map((msg) => msg?.role).filter(Boolean),
   };
@@ -214,7 +324,7 @@ export class RedisContextStateEngine {
     this.info = {
       id: 'openclaw-context-state-engine',
       name: 'Redis Context State Engine',
-      version: '0.0.3',
+      version: '0.0.4',
       ownsCompaction: false,
     };
   }
@@ -253,7 +363,7 @@ export class RedisContextStateEngine {
       await expireIfNeeded(this.client, keys.hot, this.config.contextTtlSeconds);
     }
     const warmState = {
-      ...buildWarmSummary(hotMessages, this.config.warmChars),
+      ...buildWarmState(hotMessages, this.config.warmChars),
       prePromptMessageCount,
       hotMessageCount: hotMessages.length,
       sessionId,
