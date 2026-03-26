@@ -10,7 +10,7 @@ Move online short-term context away from the growing session transcript and into
 - `warm` state: compact structured summary + working-state fields
 - `session meta`: thin-session metadata mirror
 
-Version `0.0.4` makes the prototype more **shell-session + Redis-context**:
+Version `0.0.5` makes the prototype more **shell-session + Redis-context**:
 
 - if Redis short-term state already exists, bootstrap will not replay the transcript
 - if session meta says Redis is authoritative, missing hot state will not automatically resurrect old transcript history
@@ -18,6 +18,7 @@ Version `0.0.4` makes the prototype more **shell-session + Redis-context**:
 - warm state is now a structured object (`goal`, `summary`, `openLoops`, `recentToolConclusions`, `artifactRefs`, `lastUserIntent`, ...)
 - assemble now prefers `redis-hot` / `redis-warm + live tail` before any transcript fallback
 - transcript fallback defaults to `tail-only`, not a wider session window
+- `compact()` now performs **light Redis compaction**: trims hot state to the live tail window and refreshes structured warm state instead of relying on transcript summary as the main path
 
 This does **not** remove OpenClaw's current `sessions.json` / transcript requirement from runtime bootstrap.
 It does make the **assembled model context** come primarily from Redis short-term state.
@@ -40,6 +41,7 @@ Recommended TTL split:
 - write hot/warm state after each turn
 - assemble from Redis hot state + live tail
 - warm state carries both a renderable `summary` and structured fields (`goal`, `openLoops`, `recentToolConclusions`, `artifactRefs`, `lastUserIntent`)
+- `compact()` trims Redis hot state down to the live tail window and refreshes warm state, instead of persisting transcript-first summaries as the primary behavior
 - warm summary injected via `systemPromptAddition`
 - thin session metadata mirrored to Redis
 - session meta can outlive hot/warm TTL so the engine remembers Redis has taken over short-term context
@@ -86,11 +88,12 @@ Validated in the Scheme B lab only:
 
 - `npm install && node ./scripts/smoke.mjs`
 - Redis keys written under `oc:scheme-b-lab:test:*`
-- smoke now verifies three phases:
+- smoke now verifies four phases:
   - bootstrap from transcript into Redis hot/warm/meta
   - warm state contains structured working-state fields (`goal`, `openLoops`, `recentToolConclusions`, `artifactRefs`, `lastUserIntent`)
-  - hot/warm removed while meta survives -> assemble uses only the live tail instead of replaying old transcript
   - shell-session mode (`bootstrapFromTranscript=false`) -> meta is still created and assemble uses only the small live tail, not a wider session window
+  - light compaction trims Redis hot state down to `assembleTail` and keeps the structured warm state alive
+  - hot/warm removed while meta survives -> assemble uses only the live tail instead of replaying old transcript
 - lab gateway loads the plugin cleanly with:
 
 ```bash
