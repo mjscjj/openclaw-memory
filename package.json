@@ -1,0 +1,27 @@
+{
+  "name": "openclaw-context-state-engine",
+  "version": "0.0.1",
+  "description": "Redis-backed short-term context engine prototype for OpenClaw lab",
+  "type": "module",
+  "main": "./index.js",
+  "files": [
+    "index.js",
+    "openclaw.plugin.json",
+    "README.md",
+    "scripts"
+  ],
+  "openclaw": {
+    "extensions": [
+      "./index.js"
+    ]
+  },
+  "scripts": {
+    "smoke": "node ./scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "redis": "^4.7.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
