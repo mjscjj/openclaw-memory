@@ -10,11 +10,13 @@ Move online short-term context away from the growing session transcript and into
 - `warm` state: compact structured summary
 - `session meta`: thin-session metadata mirror
 
-Version `0.0.2` makes the prototype more **Redis-first**:
+Version `0.0.3` makes the prototype more **shell-session + Redis-context**:
 
 - if Redis short-term state already exists, bootstrap will not replay the transcript
 - if session meta says Redis is authoritative, missing hot state will not automatically resurrect old transcript history
+- session meta now explicitly marks `sessionShellMode=true` and `sessionsJsonRole=discovery-shell`
 - assemble now prefers `redis-hot` / `redis-warm + live tail` before any transcript fallback
+- transcript fallback defaults to `tail-only`, not a wider session window
 
 This does **not** remove OpenClaw's current `sessions.json` / transcript requirement from runtime bootstrap.
 It does make the **assembled model context** come primarily from Redis short-term state.
@@ -29,6 +31,7 @@ Recommended TTL split:
 
 - `contextTtlSeconds`: hot/warm short-term state
 - `sessionMetaTtlSeconds`: thin-session metadata sentinel (can be longer-lived or no TTL)
+- `transcriptFallbackMode`: `tail-only` by default so assemble does not widen back into full session history when Redis state is missing
 
 ## Current scope
 
@@ -38,6 +41,7 @@ Recommended TTL split:
 - warm summary injected via `systemPromptAddition`
 - thin session metadata mirrored to Redis
 - session meta can outlive hot/warm TTL so the engine remembers Redis has taken over short-term context
+- `sessions.json` is treated as a compatibility shell / discovery aid, not the context source of truth
 
 ## Non-goals for this prototype
 
@@ -59,6 +63,15 @@ Config slot:
   "plugins": {
     "slots": {
       "contextEngine": "openclaw-context-state-engine"
+    },
+    "entries": {
+      "openclaw-context-state-engine": {
+        "enabled": true,
+        "config": {
+          "bootstrapFromTranscript": false,
+          "transcriptFallbackMode": "tail-only"
+        }
+      }
     }
   }
 }
@@ -70,9 +83,10 @@ Validated in the Scheme B lab only:
 
 - `npm install && node ./scripts/smoke.mjs`
 - Redis keys written under `oc:scheme-b-lab:test:*`
-- smoke now verifies two phases:
+- smoke now verifies three phases:
   - bootstrap from transcript into Redis hot/warm/meta
   - hot/warm removed while meta survives -> assemble uses only the live tail instead of replaying old transcript
+  - shell-session mode (`bootstrapFromTranscript=false`) -> meta is still created and assemble uses only the small live tail, not a wider session window
 - lab gateway loads the plugin cleanly with:
 
 ```bash
@@ -87,3 +101,4 @@ Current boundary still stands:
 - runtime still opens the transcript/session file first
 - Context Engine now becomes the **assembled short-term context source**
 - session/transcript remains the compatibility + audit layer for this phase
+- without core changes, the runtime still prepares pipeline messages before `assemble()`; this prototype narrows model-facing usage down to Redis state + a very small live tail

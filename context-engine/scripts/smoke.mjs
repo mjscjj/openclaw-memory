@@ -11,6 +11,14 @@ const client = createClient({ url: redisUrl });
 client.on('error', (err) => console.error('[smoke] redis error', err));
 await client.connect();
 
+const sessionId = 'smoke-session';
+const sessionKey = 'agent:larkbot1:smoke';
+const shellSessionId = 'shell-session';
+const shellSessionKey = 'agent:larkbot1:shell';
+const keyBase = `${prefix}:`;
+const existing = await client.keys(`${keyBase}*`);
+if (existing.length) await client.del(existing);
+
 const engine = new RedisContextStateEngine({
   client,
   logger: console,
@@ -23,15 +31,10 @@ const engine = new RedisContextStateEngine({
     contextTtlSeconds: 3600,
     sessionMetaTtlSeconds: 0,
     bootstrapFromTranscript: true,
+    transcriptFallbackMode: 'tail-only',
     sessionMeta: { enabled: true },
   },
 });
-
-const sessionId = 'smoke-session';
-const sessionKey = 'agent:larkbot1:smoke';
-const keyBase = `${prefix}:`;
-const existing = await client.keys(`${keyBase}*`);
-if (existing.length) await client.del(existing);
 
 const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-context-engine-'));
 const transcriptPath = path.join(tmpDir, 'session.jsonl');
@@ -66,6 +69,47 @@ const assembledAfterStateExpiry = await engine.assemble({
   tokenBudget: 4000,
 });
 
+const shellEngine = new RedisContextStateEngine({
+  client,
+  logger: console,
+  config: {
+    redisUrl,
+    prefix,
+    hotLimit: 8,
+    assembleTail: 2,
+    warmChars: 800,
+    contextTtlSeconds: 3600,
+    sessionMetaTtlSeconds: 0,
+    bootstrapFromTranscript: false,
+    transcriptFallbackMode: 'tail-only',
+    sessionMeta: { enabled: true },
+  },
+});
+
+const shellBootstrap = await shellEngine.bootstrap({
+  sessionId: shellSessionId,
+  sessionKey: shellSessionKey,
+  sessionFile: transcriptPath,
+});
+
+const longPipelineMessages = [
+  { role: 'user', content: '历史 turn 1', id: 'h1' },
+  { role: 'assistant', content: '历史 turn 2', id: 'h2' },
+  { role: 'user', content: '历史 turn 3', id: 'h3' },
+  { role: 'assistant', content: '历史 turn 4', id: 'h4' },
+  { role: 'user', content: '当前 turn A', id: 'c1' },
+  { role: 'assistant', content: '当前 turn B', id: 'c2' }
+];
+
+const assembledShellMode = await shellEngine.assemble({
+  sessionId: shellSessionId,
+  sessionKey: shellSessionKey,
+  messages: longPipelineMessages,
+  tokenBudget: 4000,
+});
+
+const shellMeta = JSON.parse(await client.get(`${prefix}:session:${shellSessionKey}:meta`));
+
 console.log(JSON.stringify({
   bootstrap,
   assembledAfterBootstrap: {
@@ -80,8 +124,17 @@ console.log(JSON.stringify({
     systemPromptAddition: assembledAfterStateExpiry.systemPromptAddition,
     messages: assembledAfterStateExpiry.messages,
   },
+  shellBootstrap,
+  shellMeta,
+  assembledShellMode: {
+    estimatedTokens: assembledShellMode.estimatedTokens,
+    messageCount: assembledShellMode.messages.length,
+    systemPromptAddition: assembledShellMode.systemPromptAddition,
+    messages: assembledShellMode.messages,
+  },
 }, null, 2));
 
 await engine.dispose();
+await shellEngine.dispose();
 await client.quit();
 await fs.rm(tmpDir, { recursive: true, force: true });
