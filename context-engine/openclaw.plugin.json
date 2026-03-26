@@ -1,0 +1,56 @@
+{
+  "id": "openclaw-context-state-engine",
+  "kind": "context-engine",
+  "uiHints": {
+    "redisUrl": {
+      "label": "Redis URL",
+      "placeholder": "redis://127.0.0.1:26379/0",
+      "help": "Redis used for hot/warm short-term context state"
+    },
+    "prefix": {
+      "label": "Key Prefix",
+      "placeholder": "oc:scheme-b-lab",
+      "help": "Redis key prefix for context-engine state"
+    },
+    "hotLimit": {
+      "label": "Hot Window",
+      "placeholder": "8",
+      "help": "How many recent messages to keep in hot state"
+    },
+    "assembleTail": {
+      "label": "Live Tail Window",
+      "placeholder": "2",
+      "help": "How many live transcript messages to merge at assemble time"
+    },
+    "warmChars": {
+      "label": "Warm Summary Chars",
+      "placeholder": "1200",
+      "help": "Max chars retained for warm summary text"
+    },
+    "contextTtlSeconds": {
+      "label": "TTL Seconds",
+      "placeholder": "172800",
+      "help": "TTL for short-term context keys; omit or set 0 for no TTL"
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "redisUrl": { "type": "string" },
+      "prefix": { "type": "string" },
+      "hotLimit": { "type": "number", "minimum": 1 },
+      "assembleTail": { "type": "number", "minimum": 1 },
+      "warmChars": { "type": "number", "minimum": 200 },
+      "contextTtlSeconds": { "type": "number", "minimum": 0 },
+      "bootstrapFromTranscript": { "type": "boolean" },
+      "sessionMeta": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}
