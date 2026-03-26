@@ -67,6 +67,18 @@ for (const requiredField of ['goal', 'summary', 'openLoops', 'recentToolConclusi
   }
 }
 
+await fs.rm(transcriptPath, { force: true });
+
+const assembledAfterTranscriptDelete = await engine.assemble({
+  sessionId,
+  sessionKey,
+  messages: [{ role: 'user', content: '删掉 transcript 后继续。', id: 'u4' }],
+  tokenBudget: 4000,
+});
+if (assembledAfterTranscriptDelete.messages.length < 4) {
+  throw new Error(`expected transcript deletion path to continue from Redis context, got ${assembledAfterTranscriptDelete.messages.length}`);
+}
+
 await client.del([hotKey, warmKey]);
 
 const assembledAfterStateExpiry = await engine.assemble({
@@ -146,6 +158,27 @@ if (!Array.isArray(compactedShellWarm.openLoops)) {
   throw new Error('expected compacted warm state to keep openLoops');
 }
 
+const resetSessionId = 'shell-session-2';
+const resetBootstrap = await shellEngine.bootstrap({
+  sessionId: resetSessionId,
+  sessionKey: shellSessionKey,
+  sessionFile: transcriptPath,
+});
+const resetAssembled = await shellEngine.assemble({
+  sessionId: resetSessionId,
+  sessionKey: shellSessionKey,
+  messages: [{ role: 'user', content: 'reset 后新会话。', id: 'r1' }],
+  tokenBudget: 4000,
+});
+const shellMetaAfterReset = JSON.parse(await client.get(`${prefix}:session:${shellSessionKey}:meta`));
+
+if (resetBootstrap.reason !== 'session-id-changed-reset') {
+  throw new Error(`expected reset bootstrap reason session-id-changed-reset, got ${resetBootstrap.reason}`);
+}
+if (resetAssembled.messages.length !== 1) {
+  throw new Error(`expected reset assemble to only keep live tail, got ${resetAssembled.messages.length}`);
+}
+
 console.log(JSON.stringify({
   bootstrap,
   warmStateAfterBootstrap: {
@@ -162,6 +195,12 @@ console.log(JSON.stringify({
     messageCount: assembledAfterBootstrap.messages.length,
     systemPromptAddition: assembledAfterBootstrap.systemPromptAddition,
     messages: assembledAfterBootstrap.messages,
+  },
+  assembledAfterTranscriptDelete: {
+    estimatedTokens: assembledAfterTranscriptDelete.estimatedTokens,
+    messageCount: assembledAfterTranscriptDelete.messages.length,
+    systemPromptAddition: assembledAfterTranscriptDelete.systemPromptAddition,
+    messages: assembledAfterTranscriptDelete.messages,
   },
   assembledAfterStateExpiry: {
     estimatedTokens: assembledAfterStateExpiry.estimatedTokens,
@@ -182,6 +221,14 @@ console.log(JSON.stringify({
     summary: compactedShellWarm.summary,
   },
   shellMeta,
+  resetBootstrap,
+  shellMetaAfterReset,
+  resetAssembled: {
+    estimatedTokens: resetAssembled.estimatedTokens,
+    messageCount: resetAssembled.messages.length,
+    systemPromptAddition: resetAssembled.systemPromptAddition,
+    messages: resetAssembled.messages,
+  },
   assembledShellMode: {
     estimatedTokens: assembledShellMode.estimatedTokens,
     messageCount: assembledShellMode.messages.length,

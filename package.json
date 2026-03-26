@@ -16,7 +16,8 @@
     ]
   },
   "scripts": {
-    "smoke": "node ./scripts/smoke.mjs"
+    "smoke": "node ./scripts/smoke.mjs",
+    "prune-transcripts": "node ./scripts/prune-transcripts.mjs"
   },
   "dependencies": {
     "redis": "^4.7.0"
