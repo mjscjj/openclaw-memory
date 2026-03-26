@@ -19,7 +19,7 @@
     },
     "assembleTail": {
       "label": "Live Tail Window",
-      "placeholder": "2",
+      "placeholder": "5",
       "help": "How many live transcript messages to merge at assemble time"
     },
     "warmChars": {

@@ -69,7 +69,8 @@ Config slot:
         "enabled": true,
         "config": {
           "bootstrapFromTranscript": false,
-          "transcriptFallbackMode": "tail-only"
+          "transcriptFallbackMode": "tail-only",
+          "assembleTail": 5
         }
       }
     }
