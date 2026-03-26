@@ -43,6 +43,7 @@
       "assembleTail": { "type": "number", "minimum": 1 },
       "warmChars": { "type": "number", "minimum": 200 },
       "contextTtlSeconds": { "type": "number", "minimum": 0 },
+      "sessionMetaTtlSeconds": { "type": "number", "minimum": 0 },
       "bootstrapFromTranscript": { "type": "boolean" },
       "sessionMeta": {
         "type": "object",
