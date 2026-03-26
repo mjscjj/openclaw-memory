@@ -115,7 +115,36 @@ const assembledShellMode = await shellEngine.assemble({
   tokenBudget: 4000,
 });
 
+await shellEngine.afterTurn({
+  sessionId: shellSessionId,
+  sessionKey: shellSessionKey,
+  sessionFile: transcriptPath,
+  messages: longPipelineMessages,
+  prePromptMessageCount: 0,
+  tokenBudget: 4000,
+});
+
+const compactResult = await shellEngine.compact({
+  sessionId: shellSessionId,
+  sessionKey: shellSessionKey,
+  sessionFile: transcriptPath,
+  force: true,
+  currentTokenCount: 999,
+  tokenBudget: 400,
+  compactionTarget: 'budget',
+  customInstructions: 'Keep open loops and recent conclusions in warm state.',
+});
+
+const compactedShellHot = (await client.lRange(`${prefix}:ctx:${shellSessionKey}:hot`, 0, -1)).map((item) => JSON.parse(item));
+const compactedShellWarm = JSON.parse(await client.get(`${prefix}:ctx:${shellSessionKey}:warm`));
 const shellMeta = JSON.parse(await client.get(`${prefix}:session:${shellSessionKey}:meta`));
+
+if (compactedShellHot.length !== 5) {
+  throw new Error(`expected compacted shell hot window to be 5, got ${compactedShellHot.length}`);
+}
+if (!Array.isArray(compactedShellWarm.openLoops)) {
+  throw new Error('expected compacted warm state to keep openLoops');
+}
 
 console.log(JSON.stringify({
   bootstrap,
@@ -141,6 +170,17 @@ console.log(JSON.stringify({
     messages: assembledAfterStateExpiry.messages,
   },
   shellBootstrap,
+  compactResult,
+  compactedShellHot: compactedShellHot.map((msg) => ({ role: msg.role, id: msg.id, content: msg.content })),
+  compactedShellWarm: {
+    goal: compactedShellWarm.goal,
+    openLoops: compactedShellWarm.openLoops,
+    recentToolConclusions: compactedShellWarm.recentToolConclusions,
+    artifactRefs: compactedShellWarm.artifactRefs,
+    hotMessageCount: compactedShellWarm.hotMessageCount,
+    compactKeepMessages: compactedShellWarm.compactKeepMessages,
+    summary: compactedShellWarm.summary,
+  },
   shellMeta,
   assembledShellMode: {
     estimatedTokens: assembledShellMode.estimatedTokens,

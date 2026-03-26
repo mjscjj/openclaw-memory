@@ -184,6 +184,46 @@ function extractRecentToolConclusions(textEntries, limit = 4) {
   return conclusions;
 }
 
+function mergeStringLists(primary = [], secondary = [], limit = Infinity) {
+  const merged = [];
+  for (const value of [...primary, ...secondary]) {
+    if (typeof value !== 'string') continue;
+    pushUnique(merged, clipText(value, 160), limit);
+  }
+  return merged;
+}
+
+function sanitizeRecentTurns(turns = [], limit = 5) {
+  return turns
+    .filter((turn) => turn && typeof turn === 'object')
+    .map((turn) => ({
+      role: typeof turn.role === 'string' ? turn.role : 'unknown',
+      text: clipText(String(turn.text ?? ''), 140),
+    }))
+    .filter((turn) => turn.text)
+    .slice(0, limit);
+}
+
+function renderWarmSummary(state, warmChars) {
+  let summary = [
+    'Short-term Redis context snapshot:',
+    state.goal ? `- Goal: ${state.goal}` : null,
+    state.lastUserIntent ? `- Latest user intent: ${state.lastUserIntent}` : null,
+    state.lastAssistantState ? `- Latest assistant state: ${state.lastAssistantState}` : null,
+    state.openLoops?.length > 0 ? '- Open loops:\n' + state.openLoops.map((item) => `  - ${item}`).join('\n') : null,
+    state.recentToolConclusions?.length > 0 ? '- Recent tool / system conclusions:\n' + state.recentToolConclusions.map((item) => `  - ${item}`).join('\n') : null,
+    state.artifactRefs?.length > 0 ? '- Artifact refs:\n' + state.artifactRefs.map((item) => `  - ${item}`).join('\n') : null,
+    state.recentTurns?.length > 0 ? '- Recent turns:\n' + state.recentTurns.map((turn) => `  ${turn.role}: ${turn.text}`).join('\n') : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  if (summary.length > warmChars) {
+    summary = summary.slice(0, Math.max(0, warmChars - 1)).trimEnd() + '…';
+  }
+  return summary;
+}
+
 function buildWarmState(messages, warmChars) {
   const textEntries = extractTextEntries(messages);
   const lastUserEntry = [...textEntries].reverse().find((msg) => msg.role === 'user');
@@ -199,26 +239,8 @@ function buildWarmState(messages, warmChars) {
     text: clipText(entry.text, 140),
   }));
 
-  let summary = [
-    'Short-term Redis context snapshot:',
-    goal ? `- Goal: ${goal}` : null,
-    lastUserIntent ? `- Latest user intent: ${lastUserIntent}` : null,
-    lastAssistantState ? `- Latest assistant state: ${lastAssistantState}` : null,
-    openLoops.length > 0 ? '- Open loops:\n' + openLoops.map((item) => `  - ${item}`).join('\n') : null,
-    recentToolConclusions.length > 0 ? '- Recent tool / system conclusions:\n' + recentToolConclusions.map((item) => `  - ${item}`).join('\n') : null,
-    artifactRefs.length > 0 ? '- Artifact refs:\n' + artifactRefs.map((item) => `  - ${item}`).join('\n') : null,
-    recentTurns.length > 0 ? '- Recent turns:\n' + recentTurns.map((turn) => `  ${turn.role}: ${turn.text}`).join('\n') : null,
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  if (summary.length > warmChars) {
-    summary = summary.slice(0, Math.max(0, warmChars - 1)).trimEnd() + '…';
-  }
-
-  return {
+  const warmState = {
     goal,
-    summary,
     openLoops,
     recentToolConclusions,
     artifactRefs,
@@ -227,6 +249,30 @@ function buildWarmState(messages, warmChars) {
     recentTurns,
     updatedAt: new Date().toISOString(),
     recentRoles: messages.slice(-8).map((msg) => msg?.role).filter(Boolean),
+  };
+
+  return {
+    ...warmState,
+    summary: renderWarmSummary(warmState, warmChars),
+  };
+}
+
+function mergeWarmState(previousState, currentState, warmChars) {
+  const merged = {
+    goal: currentState?.goal || previousState?.goal || 'Keep the current conversation moving with Redis-backed short-term context.',
+    openLoops: mergeStringLists(currentState?.openLoops, previousState?.openLoops, 6),
+    recentToolConclusions: mergeStringLists(currentState?.recentToolConclusions, previousState?.recentToolConclusions, 6),
+    artifactRefs: mergeStringLists(currentState?.artifactRefs, previousState?.artifactRefs, 6),
+    lastUserIntent: currentState?.lastUserIntent || previousState?.lastUserIntent || '',
+    lastAssistantState: currentState?.lastAssistantState || previousState?.lastAssistantState || '',
+    recentTurns: sanitizeRecentTurns((currentState?.recentTurns?.length ? currentState.recentTurns : previousState?.recentTurns) ?? [], 5),
+    updatedAt: new Date().toISOString(),
+    recentRoles: mergeStringLists(currentState?.recentRoles, previousState?.recentRoles, 8),
+  };
+
+  return {
+    ...merged,
+    summary: renderWarmSummary(merged, warmChars),
   };
 }
 
@@ -324,7 +370,7 @@ export class RedisContextStateEngine {
     this.info = {
       id: 'openclaw-context-state-engine',
       name: 'Redis Context State Engine',
-      version: '0.0.4',
+      version: '0.0.5',
       ownsCompaction: false,
     };
   }
@@ -354,14 +400,35 @@ export class RedisContextStateEngine {
     };
   }
 
-  async writeState({ sessionId, sessionKey, messages, source, prePromptMessageCount, importedMessages, assembleSource }) {
-    const { keys } = await this.readState(sessionId, sessionKey);
-    const hotMessages = trimMessages(uniqueBySignature(messages), this.config.hotLimit);
+  async persistState({ sessionId, sessionKey, hotMessages, warmState, metaPatch }) {
+    const { keys, meta } = await this.readState(sessionId, sessionKey);
     await this.client.del(keys.hot);
     if (hotMessages.length) {
       await this.client.rPush(keys.hot, hotMessages.map((msg) => JSON.stringify(msg)));
       await expireIfNeeded(this.client, keys.hot, this.config.contextTtlSeconds);
     }
+    await setWithOptionalTtl(this.client, keys.warm, JSON.stringify(warmState), this.config.contextTtlSeconds);
+
+    if (this.config.sessionMeta.enabled) {
+      const nextMeta = {
+        ...(meta ?? {}),
+        sessionId,
+        sessionKey,
+        updatedAt: new Date().toISOString(),
+        hotMessageCount: hotMessages.length,
+        redisAuthoritative: true,
+        sessionShellMode: true,
+        sessionsJsonRole: 'discovery-shell',
+        ...metaPatch,
+      };
+      await setWithOptionalTtl(this.client, keys.meta, JSON.stringify(nextMeta), this.config.sessionMetaTtlSeconds);
+    }
+
+    return { keys };
+  }
+
+  async writeState({ sessionId, sessionKey, messages, source, prePromptMessageCount, importedMessages, assembleSource }) {
+    const hotMessages = trimMessages(uniqueBySignature(messages), this.config.hotLimit);
     const warmState = {
       ...buildWarmState(hotMessages, this.config.warmChars),
       prePromptMessageCount,
@@ -372,25 +439,20 @@ export class RedisContextStateEngine {
       importedMessages,
       assembleSource,
     };
-    await setWithOptionalTtl(this.client, keys.warm, JSON.stringify(warmState), this.config.contextTtlSeconds);
 
-    if (this.config.sessionMeta.enabled) {
-      const meta = {
-        sessionId,
-        sessionKey,
-        updatedAt: new Date().toISOString(),
+    await this.persistState({
+      sessionId,
+      sessionKey,
+      hotMessages,
+      warmState,
+      metaPatch: {
         source,
         importedMessages,
         prePromptMessageCount,
-        hotMessageCount: hotMessages.length,
-        redisAuthoritative: true,
-        sessionShellMode: true,
-        sessionsJsonRole: 'discovery-shell',
         lastRedisWriteAt: new Date().toISOString(),
         lastAssembleSource: assembleSource,
-      };
-      await setWithOptionalTtl(this.client, keys.meta, JSON.stringify(meta), this.config.sessionMetaTtlSeconds);
-    }
+      },
+    });
 
     return { hotMessages, warmState };
   }
@@ -553,11 +615,97 @@ export class RedisContextStateEngine {
     };
   }
 
-  async compact() {
+  async compact({ sessionId, sessionKey, tokenBudget, currentTokenCount, force, compactionTarget, customInstructions }) {
+    const state = await this.readState(sessionId, sessionKey);
+    const compactKeepMessages = Math.max(1, Math.min(this.config.assembleTail, this.config.hotLimit));
+    const hotBefore = state.hotMessages;
+    const hasRedisState = hotBefore.length > 0 || Boolean(state.warmState);
+    const tokensBefore = currentTokenCount ?? estimateTokens(hotBefore, state.warmState?.summary ?? '');
+
+    if (!hasRedisState) {
+      return {
+        ok: true,
+        compacted: false,
+        reason: 'no-redis-context-state',
+        result: {
+          tokensBefore,
+          tokensAfter: tokensBefore,
+          details: { hotMessageCountBefore: 0, hotMessageCountAfter: 0 },
+        },
+      };
+    }
+
+    const compactedHotMessages = trimMessages(hotBefore, compactKeepMessages);
+    const rebuiltWarm = buildWarmState(hotBefore.length > 0 ? hotBefore : [], this.config.warmChars);
+    const mergedWarm = mergeWarmState(state.warmState, rebuiltWarm, this.config.warmChars);
+    const warmState = {
+      ...mergedWarm,
+      sessionId,
+      sessionKey,
+      source: 'compact',
+      compactionTarget: compactionTarget ?? 'budget',
+      compactKeepMessages,
+      lastCompactionInstructions: customInstructions ? clipText(String(customInstructions), 200) : undefined,
+      hotMessageCountBefore: hotBefore.length,
+      hotMessageCount: compactedHotMessages.length,
+    };
+    const tokensAfter = estimateTokens(compactedHotMessages, warmState.summary ?? '');
+    const didTrimHot = compactedHotMessages.length < hotBefore.length;
+    const shouldCompact = force === true || didTrimHot || (typeof tokenBudget === 'number' && tokenBudget > 0 && tokensBefore > tokenBudget);
+
+    if (!shouldCompact) {
+      return {
+        ok: true,
+        compacted: false,
+        reason: 'below-threshold',
+        result: {
+          summary: warmState.summary,
+          tokensBefore,
+          tokensAfter,
+          details: {
+            hotMessageCountBefore: hotBefore.length,
+            hotMessageCountAfter: compactedHotMessages.length,
+            compactKeepMessages,
+          },
+        },
+      };
+    }
+
+    await this.persistState({
+      sessionId,
+      sessionKey,
+      hotMessages: compactedHotMessages,
+      warmState,
+      metaPatch: {
+        source: 'compact',
+        lastRedisWriteAt: new Date().toISOString(),
+        lastCompactionAt: new Date().toISOString(),
+        lastCompactionReason: didTrimHot ? 'trim-hot-window' : 'refresh-warm-state',
+        lastCompactionTarget: compactionTarget ?? 'budget',
+        lastCompactionInstructions: customInstructions ? clipText(String(customInstructions), 200) : undefined,
+        lastCompactionTokensBefore: tokensBefore,
+        lastCompactionTokensAfter: tokensAfter,
+        compactionCount: (state.meta?.compactionCount ?? 0) + 1,
+      },
+    });
+
     return {
       ok: true,
-      compacted: false,
-      reason: 'redis-short-term-state-in-use; transcript compaction left to runtime fallback',
+      compacted: true,
+      reason: didTrimHot ? 'trimmed-redis-hot-window' : 'refreshed-redis-warm-state',
+      result: {
+        summary: warmState.summary,
+        tokensBefore,
+        tokensAfter,
+        details: {
+          hotMessageCountBefore: hotBefore.length,
+          hotMessageCountAfter: compactedHotMessages.length,
+          compactKeepMessages,
+          openLoops: warmState.openLoops,
+          artifactRefs: warmState.artifactRefs,
+          recentToolConclusions: warmState.recentToolConclusions,
+        },
+      },
     };
   }
 
