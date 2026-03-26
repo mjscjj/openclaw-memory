@@ -58,6 +58,37 @@ const assembledAfterBootstrap = await engine.assemble({
   tokenBudget: 4000,
 });
 
+const restartClient = createClient({ url: redisUrl });
+restartClient.on('error', (err) => console.error('[smoke:restart] redis error', err));
+await restartClient.connect();
+const restartedEngine = new RedisContextStateEngine({
+  client: restartClient,
+  logger: console,
+  config: {
+    redisUrl,
+    prefix,
+    hotLimit: 6,
+    assembleTail: 5,
+    warmChars: 800,
+    contextTtlSeconds: 3600,
+    sessionMetaTtlSeconds: 0,
+    bootstrapFromTranscript: true,
+    transcriptFallbackMode: 'tail-only',
+    sessionMeta: { enabled: true },
+  },
+});
+const assembledAfterRestart = await restartedEngine.assemble({
+  sessionId,
+  sessionKey,
+  messages: [{ role: 'user', content: 'gateway 重启后继续。', id: 'u2r' }],
+  tokenBudget: 4000,
+});
+if (assembledAfterRestart.messages.length !== 4) {
+  throw new Error(`expected restart assemble to retain redis hot state, got ${assembledAfterRestart.messages.length}`);
+}
+await restartedEngine.dispose();
+await restartClient.quit();
+
 const hotKey = `${prefix}:ctx:${sessionKey}:hot`;
 const warmKey = `${prefix}:ctx:${sessionKey}:warm`;
 const warmStateAfterBootstrap = JSON.parse(await client.get(warmKey));
@@ -195,6 +226,12 @@ console.log(JSON.stringify({
     messageCount: assembledAfterBootstrap.messages.length,
     systemPromptAddition: assembledAfterBootstrap.systemPromptAddition,
     messages: assembledAfterBootstrap.messages,
+  },
+  assembledAfterRestart: {
+    estimatedTokens: assembledAfterRestart.estimatedTokens,
+    messageCount: assembledAfterRestart.messages.length,
+    systemPromptAddition: assembledAfterRestart.systemPromptAddition,
+    messages: assembledAfterRestart.messages,
   },
   assembledAfterTranscriptDelete: {
     estimatedTokens: assembledAfterTranscriptDelete.estimatedTokens,
