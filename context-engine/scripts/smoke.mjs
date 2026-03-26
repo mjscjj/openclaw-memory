@@ -26,7 +26,7 @@ const engine = new RedisContextStateEngine({
     redisUrl,
     prefix,
     hotLimit: 6,
-    assembleTail: 2,
+    assembleTail: 5,
     warmChars: 800,
     contextTtlSeconds: 3600,
     sessionMetaTtlSeconds: 0,
@@ -60,6 +60,13 @@ const assembledAfterBootstrap = await engine.assemble({
 
 const hotKey = `${prefix}:ctx:${sessionKey}:hot`;
 const warmKey = `${prefix}:ctx:${sessionKey}:warm`;
+const warmStateAfterBootstrap = JSON.parse(await client.get(warmKey));
+for (const requiredField of ['goal', 'summary', 'openLoops', 'recentToolConclusions', 'artifactRefs', 'lastUserIntent']) {
+  if (!(requiredField in warmStateAfterBootstrap)) {
+    throw new Error(`missing warm state field: ${requiredField}`);
+  }
+}
+
 await client.del([hotKey, warmKey]);
 
 const assembledAfterStateExpiry = await engine.assemble({
@@ -112,6 +119,15 @@ const shellMeta = JSON.parse(await client.get(`${prefix}:session:${shellSessionK
 
 console.log(JSON.stringify({
   bootstrap,
+  warmStateAfterBootstrap: {
+    goal: warmStateAfterBootstrap.goal,
+    summary: warmStateAfterBootstrap.summary,
+    openLoops: warmStateAfterBootstrap.openLoops,
+    recentToolConclusions: warmStateAfterBootstrap.recentToolConclusions,
+    artifactRefs: warmStateAfterBootstrap.artifactRefs,
+    lastUserIntent: warmStateAfterBootstrap.lastUserIntent,
+    lastAssistantState: warmStateAfterBootstrap.lastAssistantState,
+  },
   assembledAfterBootstrap: {
     estimatedTokens: assembledAfterBootstrap.estimatedTokens,
     messageCount: assembledAfterBootstrap.messages.length,
