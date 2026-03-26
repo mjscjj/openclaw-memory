@@ -31,6 +31,11 @@
       "label": "TTL Seconds",
       "placeholder": "172800",
       "help": "TTL for short-term context keys; omit or set 0 for no TTL"
+    },
+    "transcriptFallbackMode": {
+      "label": "Transcript Fallback Mode",
+      "placeholder": "tail-only",
+      "help": "How assemble behaves when Redis has no short-term state yet: tail-only or window"
     }
   },
   "configSchema": {
@@ -45,6 +50,7 @@
       "contextTtlSeconds": { "type": "number", "minimum": 0 },
       "sessionMetaTtlSeconds": { "type": "number", "minimum": 0 },
       "bootstrapFromTranscript": { "type": "boolean" },
+      "transcriptFallbackMode": { "type": "string", "enum": ["tail-only", "window"] },
       "sessionMeta": {
         "type": "object",
         "additionalProperties": false,

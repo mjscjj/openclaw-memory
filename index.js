@@ -10,13 +10,19 @@ const DEFAULT_CONFIG = {
   contextTtlSeconds: 172800,
   sessionMetaTtlSeconds: 0,
   bootstrapFromTranscript: true,
+  transcriptFallbackMode: 'tail-only',
   sessionMeta: { enabled: true },
 };
+
+function normalizeTranscriptFallbackMode(value) {
+  return value === 'window' ? 'window' : 'tail-only';
+}
 
 function mergeConfig(input = {}) {
   return {
     ...DEFAULT_CONFIG,
     ...input,
+    transcriptFallbackMode: normalizeTranscriptFallbackMode(input.transcriptFallbackMode),
     sessionMeta: {
       ...DEFAULT_CONFIG.sessionMeta,
       ...(input.sessionMeta ?? {}),
@@ -74,6 +80,13 @@ function messageSignature(message) {
 
 function trimMessages(messages, limit) {
   return messages.slice(Math.max(0, messages.length - limit));
+}
+
+function selectTranscriptFallbackMessages(messages, config) {
+  if (config.transcriptFallbackMode === 'window') {
+    return uniqueBySignature(trimMessages(messages, config.hotLimit));
+  }
+  return uniqueBySignature(trimMessages(messages, config.assembleTail));
 }
 
 function buildWarmSummary(messages, warmChars) {
@@ -201,7 +214,7 @@ export class RedisContextStateEngine {
     this.info = {
       id: 'openclaw-context-state-engine',
       name: 'Redis Context State Engine',
-      version: '0.0.2',
+      version: '0.0.3',
       ownsCompaction: false,
     };
   }
@@ -261,6 +274,8 @@ export class RedisContextStateEngine {
         prePromptMessageCount,
         hotMessageCount: hotMessages.length,
         redisAuthoritative: true,
+        sessionShellMode: true,
+        sessionsJsonRole: 'discovery-shell',
         lastRedisWriteAt: new Date().toISOString(),
         lastAssembleSource: assembleSource,
       };
@@ -292,6 +307,8 @@ export class RedisContextStateEngine {
         bootstrapStatus: 'redis-state-exists',
         bootstrapSource: 'redis',
         redisAuthoritative: true,
+        sessionShellMode: true,
+        sessionsJsonRole: 'discovery-shell',
       });
       return { bootstrapped: false, reason: 'redis-state-exists' };
     }
@@ -300,6 +317,9 @@ export class RedisContextStateEngine {
       await this.writeMeta(sessionId, sessionKey, {
         bootstrapStatus: 'redis-authoritative-empty-state',
         bootstrapSource: state.meta.bootstrapSource ?? 'redis',
+        redisAuthoritative: true,
+        sessionShellMode: true,
+        sessionsJsonRole: 'discovery-shell',
         lastRedisStateMissAt: new Date().toISOString(),
       });
       return { bootstrapped: false, reason: 'redis-authoritative-empty-state' };
@@ -309,6 +329,9 @@ export class RedisContextStateEngine {
       await this.writeMeta(sessionId, sessionKey, {
         bootstrapStatus: 'bootstrap-disabled',
         bootstrapSource: 'none',
+        redisAuthoritative: true,
+        sessionShellMode: true,
+        sessionsJsonRole: 'discovery-shell',
       });
       return { bootstrapped: false, reason: 'bootstrap-disabled' };
     }
@@ -319,6 +342,9 @@ export class RedisContextStateEngine {
         await this.writeMeta(sessionId, sessionKey, {
           bootstrapStatus: 'empty-session-file',
           bootstrapSource: 'none',
+          redisAuthoritative: true,
+          sessionShellMode: true,
+          sessionsJsonRole: 'discovery-shell',
         });
         return { bootstrapped: false, reason: 'empty-session-file' };
       }
@@ -334,6 +360,9 @@ export class RedisContextStateEngine {
       await this.writeMeta(sessionId, sessionKey, {
         bootstrapStatus: 'bootstrapped-from-transcript',
         bootstrapSource: 'transcript',
+        redisAuthoritative: true,
+        sessionShellMode: true,
+        sessionsJsonRole: 'discovery-shell',
         transcriptBootstrapDoneAt: new Date().toISOString(),
         transcriptImportedMessages: messages.length,
       });
@@ -342,6 +371,10 @@ export class RedisContextStateEngine {
     } catch (err) {
       await this.writeMeta(sessionId, sessionKey, {
         bootstrapStatus: 'bootstrap-error',
+        bootstrapSource: 'none',
+        redisAuthoritative: true,
+        sessionShellMode: true,
+        sessionsJsonRole: 'discovery-shell',
         bootstrapError: String(err),
       });
       return { bootstrapped: false, reason: `bootstrap-error:${String(err)}` };
@@ -388,8 +421,8 @@ export class RedisContextStateEngine {
       assembledMessages = uniqueBySignature(liveTail);
       source = state.warmState ? 'redis-warm+tail' : 'redis-tail-only';
     } else {
-      assembledMessages = uniqueBySignature(trimMessages(messages, this.config.hotLimit));
-      source = 'transcript-fallback';
+      assembledMessages = selectTranscriptFallbackMessages(messages, this.config);
+      source = this.config.transcriptFallbackMode === 'window' ? 'transcript-fallback-window' : 'transcript-fallback-tail';
     }
 
     const systemPromptAddition = state.warmState?.summary || undefined;
