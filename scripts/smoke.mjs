@@ -76,7 +76,7 @@ const shellEngine = new RedisContextStateEngine({
     redisUrl,
     prefix,
     hotLimit: 8,
-    assembleTail: 2,
+    assembleTail: 5,
     warmChars: 800,
     contextTtlSeconds: 3600,
     sessionMetaTtlSeconds: 0,

@@ -5,7 +5,7 @@ const DEFAULT_CONFIG = {
   redisUrl: 'redis://127.0.0.1:26379/0',
   prefix: 'oc:scheme-b-lab',
   hotLimit: 8,
-  assembleTail: 2,
+  assembleTail: 5,
   warmChars: 1200,
   contextTtlSeconds: 172800,
   sessionMetaTtlSeconds: 0,
