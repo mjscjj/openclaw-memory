@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { createClient } from 'redis';
 import { RedisContextStateEngine } from '../index.js';
 
@@ -18,39 +21,67 @@ const engine = new RedisContextStateEngine({
     assembleTail: 2,
     warmChars: 800,
     contextTtlSeconds: 3600,
-    bootstrapFromTranscript: false,
+    sessionMetaTtlSeconds: 0,
+    bootstrapFromTranscript: true,
     sessionMeta: { enabled: true },
   },
 });
 
 const sessionId = 'smoke-session';
 const sessionKey = 'agent:larkbot1:smoke';
+const keyBase = `${prefix}:`;
+const existing = await client.keys(`${keyBase}*`);
+if (existing.length) await client.del(existing);
 
-await engine.afterTurn({
+const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-context-engine-'));
+const transcriptPath = path.join(tmpDir, 'session.jsonl');
+const transcriptMessages = [
+  { role: 'user', content: '我们讨论 Context Engine 代替短期 session。', id: 'u1' },
+  { role: 'assistant', content: '短期上下文应该放 Redis hot/warm state。', id: 'a1' },
+  { role: 'user', content: '继续推进实验网关的原型。', id: 'u2' }
+];
+await fs.writeFile(transcriptPath, transcriptMessages.map((msg) => JSON.stringify(msg)).join('\n') + '\n', 'utf8');
+
+const bootstrap = await engine.bootstrap({
   sessionId,
   sessionKey,
-  sessionFile: '/tmp/does-not-matter.jsonl',
-  prePromptMessageCount: 0,
-  messages: [
-    { role: 'user', content: '我们讨论 Context Engine 代替短期 session。', id: 'u1' },
-    { role: 'assistant', content: '短期上下文应该放 Redis hot/warm state。', id: 'a1' },
-    { role: 'user', content: '继续推进实验网关的原型。', id: 'u2' }
-  ]
+  sessionFile: transcriptPath,
 });
 
-const assembled = await engine.assemble({
+const assembledAfterBootstrap = await engine.assemble({
   sessionId,
   sessionKey,
   messages: [{ role: 'user', content: '继续推进实验网关的原型。', id: 'u2' }],
   tokenBudget: 4000,
 });
 
+const hotKey = `${prefix}:ctx:${sessionKey}:hot`;
+const warmKey = `${prefix}:ctx:${sessionKey}:warm`;
+await client.del([hotKey, warmKey]);
+
+const assembledAfterStateExpiry = await engine.assemble({
+  sessionId,
+  sessionKey,
+  messages: [{ role: 'user', content: '新的当轮输入。', id: 'u3' }],
+  tokenBudget: 4000,
+});
+
 console.log(JSON.stringify({
-  estimatedTokens: assembled.estimatedTokens,
-  messageCount: assembled.messages.length,
-  systemPromptAddition: assembled.systemPromptAddition,
-  messages: assembled.messages,
+  bootstrap,
+  assembledAfterBootstrap: {
+    estimatedTokens: assembledAfterBootstrap.estimatedTokens,
+    messageCount: assembledAfterBootstrap.messages.length,
+    systemPromptAddition: assembledAfterBootstrap.systemPromptAddition,
+    messages: assembledAfterBootstrap.messages,
+  },
+  assembledAfterStateExpiry: {
+    estimatedTokens: assembledAfterStateExpiry.estimatedTokens,
+    messageCount: assembledAfterStateExpiry.messages.length,
+    systemPromptAddition: assembledAfterStateExpiry.systemPromptAddition,
+    messages: assembledAfterStateExpiry.messages,
+  },
 }, null, 2));
 
 await engine.dispose();
 await client.quit();
+await fs.rm(tmpDir, { recursive: true, force: true });

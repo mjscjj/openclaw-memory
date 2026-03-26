@@ -8,6 +8,7 @@ const DEFAULT_CONFIG = {
   assembleTail: 2,
   warmChars: 1200,
   contextTtlSeconds: 172800,
+  sessionMetaTtlSeconds: 0,
   bootstrapFromTranscript: true,
   sessionMeta: { enabled: true },
 };
@@ -146,6 +147,15 @@ async function expireIfNeeded(client, key, ttlSeconds) {
   }
 }
 
+function safeJsonParse(raw) {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 class RedisClientManager {
   constructor(config, logger) {
     this.config = config;
@@ -191,7 +201,7 @@ export class RedisContextStateEngine {
     this.info = {
       id: 'openclaw-context-state-engine',
       name: 'Redis Context State Engine',
-      version: '0.0.1',
+      version: '0.0.2',
       ownsCompaction: false,
     };
   }
@@ -206,34 +216,134 @@ export class RedisContextStateEngine {
     };
   }
 
-  async bootstrap({ sessionId, sessionKey, sessionFile }) {
-    const { hot, warm, meta } = this.keys(sessionKey, sessionId);
-    const exists = await this.client.exists(hot);
-    if (exists) {
-      return { bootstrapped: false, reason: 'hot-state-exists' };
+  async readState(sessionId, sessionKey) {
+    const keys = this.keys(sessionKey, sessionId);
+    const [storedHot, warmRaw, metaRaw] = await Promise.all([
+      this.client.lRange(keys.hot, 0, -1),
+      this.client.get(keys.warm),
+      this.client.get(keys.meta),
+    ]);
+    return {
+      keys,
+      hotMessages: parseStoredMessages(storedHot),
+      warmState: safeJsonParse(warmRaw),
+      meta: safeJsonParse(metaRaw),
+    };
+  }
+
+  async writeState({ sessionId, sessionKey, messages, source, prePromptMessageCount, importedMessages, assembleSource }) {
+    const { keys } = await this.readState(sessionId, sessionKey);
+    const hotMessages = trimMessages(uniqueBySignature(messages), this.config.hotLimit);
+    await this.client.del(keys.hot);
+    if (hotMessages.length) {
+      await this.client.rPush(keys.hot, hotMessages.map((msg) => JSON.stringify(msg)));
+      await expireIfNeeded(this.client, keys.hot, this.config.contextTtlSeconds);
     }
+    const warmState = {
+      ...buildWarmSummary(hotMessages, this.config.warmChars),
+      prePromptMessageCount,
+      hotMessageCount: hotMessages.length,
+      sessionId,
+      sessionKey,
+      source,
+      importedMessages,
+      assembleSource,
+    };
+    await setWithOptionalTtl(this.client, keys.warm, JSON.stringify(warmState), this.config.contextTtlSeconds);
+
+    if (this.config.sessionMeta.enabled) {
+      const meta = {
+        sessionId,
+        sessionKey,
+        updatedAt: new Date().toISOString(),
+        source,
+        importedMessages,
+        prePromptMessageCount,
+        hotMessageCount: hotMessages.length,
+        redisAuthoritative: true,
+        lastRedisWriteAt: new Date().toISOString(),
+        lastAssembleSource: assembleSource,
+      };
+      await setWithOptionalTtl(this.client, keys.meta, JSON.stringify(meta), this.config.sessionMetaTtlSeconds);
+    }
+
+    return { hotMessages, warmState };
+  }
+
+  async writeMeta(sessionId, sessionKey, patch) {
+    if (!this.config.sessionMeta.enabled) return;
+    const { keys, meta } = await this.readState(sessionId, sessionKey);
+    const next = {
+      ...(meta ?? {}),
+      sessionId,
+      sessionKey,
+      updatedAt: new Date().toISOString(),
+      ...patch,
+    };
+    await setWithOptionalTtl(this.client, keys.meta, JSON.stringify(next), this.config.sessionMetaTtlSeconds);
+  }
+
+  async bootstrap({ sessionId, sessionKey, sessionFile }) {
+    const state = await this.readState(sessionId, sessionKey);
+    const hasRedisContext = state.hotMessages.length > 0 || Boolean(state.warmState);
+
+    if (hasRedisContext) {
+      await this.writeMeta(sessionId, sessionKey, {
+        bootstrapStatus: 'redis-state-exists',
+        bootstrapSource: 'redis',
+        redisAuthoritative: true,
+      });
+      return { bootstrapped: false, reason: 'redis-state-exists' };
+    }
+
+    if (state.meta?.redisAuthoritative) {
+      await this.writeMeta(sessionId, sessionKey, {
+        bootstrapStatus: 'redis-authoritative-empty-state',
+        bootstrapSource: state.meta.bootstrapSource ?? 'redis',
+        lastRedisStateMissAt: new Date().toISOString(),
+      });
+      return { bootstrapped: false, reason: 'redis-authoritative-empty-state' };
+    }
+
     if (!this.config.bootstrapFromTranscript) {
+      await this.writeMeta(sessionId, sessionKey, {
+        bootstrapStatus: 'bootstrap-disabled',
+        bootstrapSource: 'none',
+      });
       return { bootstrapped: false, reason: 'bootstrap-disabled' };
     }
 
     try {
       const messages = await readJsonLines(sessionFile);
       if (!messages.length) {
+        await this.writeMeta(sessionId, sessionKey, {
+          bootstrapStatus: 'empty-session-file',
+          bootstrapSource: 'none',
+        });
         return { bootstrapped: false, reason: 'empty-session-file' };
       }
-      const hotMessages = trimMessages(uniqueBySignature(messages), this.config.hotLimit);
-      if (hotMessages.length) {
-        await this.client.del(hot);
-        await this.client.rPush(hot, hotMessages.map((msg) => JSON.stringify(msg)));
-        await expireIfNeeded(this.client, hot, this.config.contextTtlSeconds);
-      }
-      const warmState = buildWarmSummary(hotMessages, this.config.warmChars);
-      await setWithOptionalTtl(this.client, warm, JSON.stringify(warmState), this.config.contextTtlSeconds);
-      if (this.config.sessionMeta.enabled) {
-        await setWithOptionalTtl(this.client, meta, JSON.stringify({ sessionId, sessionKey, updatedAt: new Date().toISOString(), source: 'bootstrap' }), this.config.contextTtlSeconds);
-      }
+
+      const { hotMessages } = await this.writeState({
+        sessionId,
+        sessionKey,
+        messages,
+        source: 'bootstrap-transcript',
+        importedMessages: messages.length,
+      });
+
+      await this.writeMeta(sessionId, sessionKey, {
+        bootstrapStatus: 'bootstrapped-from-transcript',
+        bootstrapSource: 'transcript',
+        transcriptBootstrapDoneAt: new Date().toISOString(),
+        transcriptImportedMessages: messages.length,
+      });
+
       return { bootstrapped: true, importedMessages: hotMessages.length };
     } catch (err) {
+      await this.writeMeta(sessionId, sessionKey, {
+        bootstrapStatus: 'bootstrap-error',
+        bootstrapError: String(err),
+      });
       return { bootstrapped: false, reason: `bootstrap-error:${String(err)}` };
     }
   }
@@ -244,57 +354,59 @@ export class RedisContextStateEngine {
   }
 
   async ingestBatch({ sessionId, sessionKey, messages }) {
-    const { hot, warm, meta } = this.keys(sessionKey, sessionId);
-    const stored = await this.client.lRange(hot, 0, -1);
-    const merged = trimMessages(uniqueBySignature([...parseStoredMessages(stored), ...messages]), this.config.hotLimit);
-    await this.client.del(hot);
-    if (merged.length) {
-      await this.client.rPush(hot, merged.map((msg) => JSON.stringify(msg)));
-      await expireIfNeeded(this.client, hot, this.config.contextTtlSeconds);
-    }
-    const warmState = buildWarmSummary(merged, this.config.warmChars);
-    await setWithOptionalTtl(this.client, warm, JSON.stringify(warmState), this.config.contextTtlSeconds);
-    if (this.config.sessionMeta.enabled) {
-      await setWithOptionalTtl(this.client, meta, JSON.stringify({ sessionId, sessionKey, updatedAt: new Date().toISOString(), source: 'ingestBatch' }), this.config.contextTtlSeconds);
-    }
+    const state = await this.readState(sessionId, sessionKey);
+    const merged = trimMessages(uniqueBySignature([...state.hotMessages, ...messages]), this.config.hotLimit);
+    await this.writeState({
+      sessionId,
+      sessionKey,
+      messages: merged,
+      source: 'ingest-batch',
+    });
     return { ingestedCount: messages.length };
   }
 
   async afterTurn({ sessionId, sessionKey, messages, prePromptMessageCount }) {
-    const { hot, warm, meta } = this.keys(sessionKey, sessionId);
-    const hotMessages = trimMessages(uniqueBySignature(messages), this.config.hotLimit);
-    await this.client.del(hot);
-    if (hotMessages.length) {
-      await this.client.rPush(hot, hotMessages.map((msg) => JSON.stringify(msg)));
-      await expireIfNeeded(this.client, hot, this.config.contextTtlSeconds);
-    }
-    const warmState = {
-      ...buildWarmSummary(hotMessages, this.config.warmChars),
-      prePromptMessageCount,
-      hotMessageCount: hotMessages.length,
+    await this.writeState({
       sessionId,
       sessionKey,
-    };
-    await setWithOptionalTtl(this.client, warm, JSON.stringify(warmState), this.config.contextTtlSeconds);
-    if (this.config.sessionMeta.enabled) {
-      await setWithOptionalTtl(this.client, meta, JSON.stringify({ sessionId, sessionKey, updatedAt: new Date().toISOString(), source: 'afterTurn', hotMessageCount: hotMessages.length }), this.config.contextTtlSeconds);
-    }
+      messages,
+      prePromptMessageCount,
+      source: 'after-turn',
+    });
   }
 
-  async assemble({ sessionId, sessionKey, messages, tokenBudget }) {
-    const { hot, warm } = this.keys(sessionKey, sessionId);
-    const stored = await this.client.lRange(hot, 0, -1);
-    const hotMessages = parseStoredMessages(stored);
+  async assemble({ sessionId, sessionKey, messages }) {
+    const state = await this.readState(sessionId, sessionKey);
     const liveTail = trimMessages(messages, this.config.assembleTail);
-    const assembledMessages = uniqueBySignature(hotMessages.length ? [...hotMessages, ...liveTail] : trimMessages(messages, this.config.hotLimit));
-    const warmStateRaw = await this.client.get(warm);
-    const warmState = warmStateRaw ? JSON.parse(warmStateRaw) : null;
-    const systemPromptAddition = warmState?.summary || undefined;
+    let assembledMessages;
+    let source;
+
+    if (state.hotMessages.length > 0) {
+      assembledMessages = uniqueBySignature([...state.hotMessages, ...liveTail]);
+      source = 'redis-hot';
+    } else if (state.meta?.redisAuthoritative) {
+      assembledMessages = uniqueBySignature(liveTail);
+      source = state.warmState ? 'redis-warm+tail' : 'redis-tail-only';
+    } else {
+      assembledMessages = uniqueBySignature(trimMessages(messages, this.config.hotLimit));
+      source = 'transcript-fallback';
+    }
+
+    const systemPromptAddition = state.warmState?.summary || undefined;
+
+    if (this.config.sessionMeta.enabled) {
+      await this.writeMeta(sessionId, sessionKey, {
+        lastAssembleSource: source,
+        lastAssembleAt: new Date().toISOString(),
+      });
+    }
+
+    this.logger?.debug?.(`context-state-engine assemble source=${source} sessionKey=${sessionKey ?? sessionId}`);
+
     return {
       messages: assembledMessages,
       estimatedTokens: estimateTokens(assembledMessages, systemPromptAddition ?? ''),
       systemPromptAddition,
-      tokenBudget,
     };
   }
 
